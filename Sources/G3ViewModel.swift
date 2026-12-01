@@ -9,6 +9,15 @@ final class G3ViewModel: ObservableObject {
     @Published var isApplying: Bool = false
     @Published var applyFeedback: String? = nil
     @Published var applySucceeded: Bool = true
+    @Published var showDesktopWidget: Bool {
+        didSet { UserDefaults.standard.set(showDesktopWidget, forKey: Self.showDesktopWidgetKey) }
+    }
+    @Published var showMenuBarPercent: Bool {
+        didSet { UserDefaults.standard.set(showMenuBarPercent, forKey: Self.showMenuBarPercentKey) }
+    }
+
+    private static let showDesktopWidgetKey = "ShowDesktopWidget"
+    private static let showMenuBarPercentKey = "ShowMenuBarPercent"
 
     private let client = G3HIDClient()
     private var pollTimer: Timer?
@@ -16,6 +25,10 @@ final class G3ViewModel: ObservableObject {
     private var notifiedLowBattery = false
 
     init() {
+        let defaults = UserDefaults.standard
+        self.showDesktopWidget = defaults.object(forKey: Self.showDesktopWidgetKey) == nil ? true : defaults.bool(forKey: Self.showDesktopWidgetKey)
+        self.showMenuBarPercent = defaults.object(forKey: Self.showMenuBarPercentKey) == nil ? true : defaults.bool(forKey: Self.showMenuBarPercentKey)
+
         client.onSnapshot = { [weak self] snap in
             Task { @MainActor [weak self] in
                 self?.handleSnapshot(snap)
@@ -59,6 +72,10 @@ final class G3ViewModel: ObservableObject {
         }
     }
 
+    var hasLeftClickAssigned: Bool {
+        draftSettings.buttons.contains(G3ButtonCatalog.leftClickCode)
+    }
+
     func applySettings() {
         guard !isApplying else { return }
         isApplying = true
@@ -67,6 +84,25 @@ final class G3ViewModel: ObservableObject {
         let draft = draftSettings
 
         client.applySettings(draft, baseline: baseline) { [weak self] ok, msg, newSnap in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.snapshot = newSnap
+                if newSnap.configurationValid {
+                    self.draftSettings = newSnap.settings
+                }
+                self.isApplying = false
+                self.applySucceeded = ok
+                self.applyFeedback = msg
+            }
+        }
+    }
+
+    func applyButtonPreset(_ preset: G3ButtonPreset) {
+        guard !isApplying else { return }
+        isApplying = true
+        applyFeedback = "正在写入 \(preset.shortName)…"
+
+        client.applyButtonPreset(preset.buttons) { [weak self] ok, msg, newSnap in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.snapshot = newSnap

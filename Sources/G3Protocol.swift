@@ -46,6 +46,7 @@ struct G3Settings: Equatable {
         let dpis = [800, 1600, 2400, 3200, 5000, 12000]
         return G3DPIStage(id: i, dpiX: dpis[i], dpiY: dpis[i], r: 0, g: 0, b: 255)
     }
+    var buttons: [G3ButtonCode] = G3ButtonCatalog.defaultMappings
 
     var activeStage: G3DPIStage? {
         let idx = currentStage - 1
@@ -59,6 +60,7 @@ struct G3Snapshot: Equatable {
     var rawPercent: Int = -1
     var settings: G3Settings = G3Settings()
     var configurationValid: Bool = false
+    var buttonsValid: Bool = false
     var isWired: Bool = false
     var lastUpdated: Date? = nil
     var statusMessage: String? = nil
@@ -119,6 +121,20 @@ final class G3HIDClient: @unchecked Sendable {
             let (ok, msg) = self.applySettingsSync(draft: draft, baseline: baseline)
             let snap = self.currentSnapshot
             completion(ok, msg, snap)
+        }
+    }
+
+    func applyButtonPreset(_ buttons: [G3ButtonCode], completion: @escaping @Sendable (Bool, String, G3Snapshot) -> Void) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            guard let dev = self.activeDevice else {
+                completion(false, "鼠标未连接", self.currentSnapshot)
+                return
+            }
+            let (ok, msg) = self.applyButtonMappingsSync(dev, draft: buttons, baseline: self.currentSnapshot.settings.buttons, forceAll: true)
+            self.currentSnapshot.lastUpdated = Date()
+            self.publish()
+            completion(ok, msg, self.currentSnapshot)
         }
     }
 
@@ -366,6 +382,30 @@ final class G3HIDClient: @unchecked Sendable {
         return s
     }
 
+    private static let mappingQueryHeader: [UInt8] = [9, 0, 0x41, 0, 1, 0, 0x48, 0]
+    private static let mappingReplyLength = 80
+
+    private func validateMappingReply(_ buf: [UInt8], len: Int) -> Bool {
+        guard len == Self.mappingReplyLength, buf[0] == 9 else { return false }
+        guard (2..<8).allSatisfy({ buf[$0] == Self.mappingQueryHeader[$0] }) else { return false }
+        return buf[1] == checksum(buf, count: 520)
+    }
+
+    private func parseMappings(_ buf: [UInt8]) -> [G3ButtonCode] {
+        (0..<6).map { i in
+            let start = 8 + 4 * i
+            return G3ButtonCode(Array(buf[start..<(start + 4)]))
+        }
+    }
+
+    private func readMappings(_ dev: IOHIDDevice) -> ([UInt8], [G3ButtonCode])? {
+        guard sendFeature(dev, payload: Self.mappingQueryHeader) == kIOReturnSuccess else { return nil }
+        guard let reply = readMatchingFeature(dev, initialDelayMs: 100, timeoutMs: 2000, matches: validateMappingReply) else {
+            return nil
+        }
+        return (reply, parseMappings(reply))
+    }
+
     private func readParameters(_ dev: IOHIDDevice) -> ([UInt8], G3Settings)? {
         let hdr: [UInt8] = [9, 0, 0x44, 0, 1, 0, 0x90, 1]
         guard sendFeature(dev, payload: hdr) == kIOReturnSuccess else { return nil }
@@ -382,6 +422,7 @@ final class G3HIDClient: @unchecked Sendable {
             currentSnapshot.mode = .missing
             currentSnapshot.isWired = false
             currentSnapshot.configurationValid = false
+            currentSnapshot.buttonsValid = false
             currentSnapshot.lastUpdated = Date()
             log("Device missing")
             publish()
@@ -410,6 +451,7 @@ final class G3HIDClient: @unchecked Sendable {
             if conn == 0 {
                 currentSnapshot.mode = .offline
                 currentSnapshot.configurationValid = false
+                currentSnapshot.buttonsValid = false
                 currentSnapshot.lastUpdated = Date()
                 log("Mouse offline (sleeping)")
                 publish()
@@ -431,12 +473,21 @@ final class G3HIDClient: @unchecked Sendable {
             currentSnapshot.mode = .wired
         }
 
-        if let (_, params) = readParameters(dev) {
+        if let (_, parsedParams) = readParameters(dev) {
+            var params = parsedParams
+            if let (_, mappings) = readMappings(dev) {
+                params.buttons = mappings
+                currentSnapshot.buttonsValid = true
+            } else {
+                params.buttons = currentSnapshot.settings.buttons
+                currentSnapshot.buttonsValid = false
+                log("Warning: failed to read button mappings")
+            }
             currentSnapshot.settings = params
             currentSnapshot.configurationValid = true
             currentSnapshot.statusMessage = nil
             let activeDpi = params.activeStage?.dpiX ?? 0
-            log("Refreshed: mode=\(currentSnapshot.mode.rawValue) rel=\(currentSnapshot.relativePercent ?? -1)% rate=\(params.reportRate)Hz stage=\(params.currentStage)/\(params.stageCount)(\(activeDpi)DPI) sleep=\(params.sleepMinutes)m")
+            log("Refreshed: mode=\(currentSnapshot.mode.rawValue) rel=\(currentSnapshot.relativePercent ?? -1)% rate=\(params.reportRate)Hz stage=\(params.currentStage)/\(params.stageCount)(\(activeDpi)DPI) sleep=\(params.sleepMinutes)m buttonsValid=\(currentSnapshot.buttonsValid)")
         } else {
             currentSnapshot.statusMessage = "参数读取失败"
         }
@@ -445,78 +496,158 @@ final class G3HIDClient: @unchecked Sendable {
         publish()
     }
 
-    private func applySettingsSync(draft: G3Settings, baseline: G3Settings) -> (Bool, String) {
-        guard let dev = activeDevice else {
-            return (false, "鼠标未连接")
+    private func applyButtonMappingsSync(_ dev: IOHIDDevice, draft: [G3ButtonCode], baseline: [G3ButtonCode], forceAll: Bool) -> (Bool, String) {
+        guard draft.count == 6 else {
+            return (false, "按键配置数量异常")
         }
-        guard let (fresh, freshSettings) = readParameters(dev) else {
-            return (false, "读取鼠标当前配置失败，请移动鼠标唤醒后重试")
+        guard let (fresh, _) = readMappings(dev) else {
+            return (false, "读取鼠标当前按键映射失败，请移动鼠标唤醒后重试")
         }
 
         var write = fresh
-        for i in 408..<520 { write[i] = 0 }
+        if write.count < 520 {
+            write.append(contentsOf: repeatElement(0, count: 520 - write.count))
+        }
+        for i in Self.mappingReplyLength..<520 { write[i] = 0 }
 
-        if draft.sleepMinutes != baseline.sleepMinutes {
-            write[82] = UInt8(clamping: draft.sleepMinutes)
-        }
-        if draft.debounceMs != baseline.debounceMs {
-            write[13] = (write[13] & 0xF0) | UInt8(clamping: draft.debounceMs)
-        }
-        if draft.reportRate != baseline.reportRate {
-            let code: UInt8 = draft.reportRate == 125 ? 1 : draft.reportRate == 250 ? 2 : draft.reportRate == 500 ? 3 : 4
-            write[10] = code
-        }
-        if draft.angleSnap != baseline.angleSnap {
-            write[14] = (write[14] & 0xF0) | (draft.angleSnap ? 1 : 0)
-        }
-        if draft.ripple != baseline.ripple {
-            write[14] = (write[14] & 0x0F) | (draft.ripple ? 0x10 : 0)
-        }
-
-        let count = draft.stageCount != baseline.stageCount ? draft.stageCount : freshSettings.stageCount
-        let current = min(max(1, freshSettings.currentStage), count)
-        write[11] = UInt8((current << 4) | count)
-
-        for i in 0..<draft.stageCount {
-            if draft.stages[i].dpiX != baseline.stages[i].dpiX {
-                encodeDpi(&write, offset: 15 + 2 * i, dpi: draft.stages[i].dpiX)
-            }
-            if draft.stages[i].dpiY != baseline.stages[i].dpiY {
-                encodeDpi(&write, offset: 35 + 2 * i, dpi: draft.stages[i].dpiY)
-            }
-            if draft.stages[i].r != baseline.stages[i].r ||
-                draft.stages[i].g != baseline.stages[i].g ||
-                draft.stages[i].b != baseline.stages[i].b {
-                let off = 55 + 3 * i
-                write[off] = draft.stages[i].r
-                write[off + 1] = draft.stages[i].g
-                write[off + 2] = draft.stages[i].b
+        for i in 0..<6 {
+            if forceAll || i >= baseline.count || draft[i] != baseline[i] {
+                let off = 8 + 4 * i
+                let b = draft[i].bytes
+                write[off] = b[0]
+                write[off + 1] = b[1]
+                write[off + 2] = b[2]
+                write[off + 3] = b[3]
             }
         }
 
-        write[2] = 4
+        write[2] = 1
         write[1] = checksum(write, count: 520)
 
         let kr = sendFeature(dev, payload: write)
         guard kr == kIOReturnSuccess else {
-            return (false, "写入鼠标失败 (0x\(String(kr, radix: 16)))")
+            return (false, "写入按键映射失败 (0x\(String(kr, radix: 16)))")
         }
 
-        guard let (reply, verified) = readParameters(dev) else {
-            return (false, "写入后回读校验超时")
+        usleep(100_000)
+        guard let (reply, verifiedButtons) = readMappings(dev) else {
+            return (false, "按键映射写入后回读校验超时")
         }
 
-        let matched = (8..<408).allSatisfy { write[$0] == reply[$0] }
-        currentSnapshot.settings = verified
-        currentSnapshot.configurationValid = true
+        let matched = (8..<Self.mappingReplyLength).allSatisfy { write[$0] == reply[$0] }
+        currentSnapshot.settings.buttons = verifiedButtons
+        currentSnapshot.buttonsValid = true
+
+        if matched {
+            log("Applied button mappings OK: \(verifiedButtons.map { $0.hexString }.joined(separator: ", "))")
+            return (true, "按键映射已写入并校验成功")
+        } else {
+            log("Applied button mappings partial mismatch")
+            return (true, "按键映射已应用（部分字段以设备当前值为准）")
+        }
+    }
+
+    private func applySettingsSync(draft: G3Settings, baseline: G3Settings) -> (Bool, String) {
+        guard let dev = activeDevice else {
+            return (false, "鼠标未连接")
+        }
+
+        let paramsChanged =
+            draft.sleepMinutes != baseline.sleepMinutes ||
+            draft.debounceMs != baseline.debounceMs ||
+            draft.reportRate != baseline.reportRate ||
+            draft.stageCount != baseline.stageCount ||
+            draft.angleSnap != baseline.angleSnap ||
+            draft.ripple != baseline.ripple ||
+            draft.stages != baseline.stages
+        let buttonsChanged = draft.buttons != baseline.buttons
+
+        var paramSuccess = true
+        var paramMessage = ""
+
+        if paramsChanged || !buttonsChanged {
+            guard let (fresh, freshSettings) = readParameters(dev) else {
+                return (false, "读取鼠标当前配置失败，请移动鼠标唤醒后重试")
+            }
+
+            var write = fresh
+            for i in 408..<520 { write[i] = 0 }
+
+            if draft.sleepMinutes != baseline.sleepMinutes {
+                write[82] = UInt8(clamping: draft.sleepMinutes)
+            }
+            if draft.debounceMs != baseline.debounceMs {
+                write[13] = (write[13] & 0xF0) | UInt8(clamping: draft.debounceMs)
+            }
+            if draft.reportRate != baseline.reportRate {
+                let code: UInt8 = draft.reportRate == 125 ? 1 : draft.reportRate == 250 ? 2 : draft.reportRate == 500 ? 3 : 4
+                write[10] = code
+            }
+            if draft.angleSnap != baseline.angleSnap {
+                write[14] = (write[14] & 0xF0) | (draft.angleSnap ? 1 : 0)
+            }
+            if draft.ripple != baseline.ripple {
+                write[14] = (write[14] & 0x0F) | (draft.ripple ? 0x10 : 0)
+            }
+
+            let count = draft.stageCount != baseline.stageCount ? draft.stageCount : freshSettings.stageCount
+            let current = min(max(1, freshSettings.currentStage), count)
+            write[11] = UInt8((current << 4) | count)
+
+            for i in 0..<draft.stageCount {
+                if draft.stages[i].dpiX != baseline.stages[i].dpiX {
+                    encodeDpi(&write, offset: 15 + 2 * i, dpi: draft.stages[i].dpiX)
+                }
+                if draft.stages[i].dpiY != baseline.stages[i].dpiY {
+                    encodeDpi(&write, offset: 35 + 2 * i, dpi: draft.stages[i].dpiY)
+                }
+                if draft.stages[i].r != baseline.stages[i].r ||
+                    draft.stages[i].g != baseline.stages[i].g ||
+                    draft.stages[i].b != baseline.stages[i].b {
+                    let off = 55 + 3 * i
+                    write[off] = draft.stages[i].r
+                    write[off + 1] = draft.stages[i].g
+                    write[off + 2] = draft.stages[i].b
+                }
+            }
+
+            write[2] = 4
+            write[1] = checksum(write, count: 520)
+
+            let kr = sendFeature(dev, payload: write)
+            guard kr == kIOReturnSuccess else {
+                return (false, "写入鼠标失败 (0x\(String(kr, radix: 16)))")
+            }
+
+            guard let (reply, parsedVerified) = readParameters(dev) else {
+                return (false, "写入后回读校验超时")
+            }
+            var verified = parsedVerified
+
+            let matched = (8..<408).allSatisfy { write[$0] == reply[$0] }
+            verified.buttons = currentSnapshot.settings.buttons
+            currentSnapshot.settings = verified
+            currentSnapshot.configurationValid = true
+            paramSuccess = true
+            paramMessage = matched ? "已写入并校验成功" : "已应用（部分字段以设备当前值为准）"
+            log("Applied settings OK: rate=\(verified.reportRate)Hz sleep=\(verified.sleepMinutes)m debounce=\(verified.debounceMs)ms")
+        }
+
+        var btnSuccess = true
+        var btnMessage = ""
+        if buttonsChanged {
+            (btnSuccess, btnMessage) = applyButtonMappingsSync(dev, draft: draft.buttons, baseline: baseline.buttons, forceAll: false)
+        }
+
         currentSnapshot.lastUpdated = Date()
         publish()
 
-        if matched {
-            log("Applied settings OK: rate=\(verified.reportRate)Hz sleep=\(verified.sleepMinutes)m debounce=\(verified.debounceMs)ms")
-            return (true, "已写入并校验成功")
+        if paramsChanged && buttonsChanged {
+            return (paramSuccess && btnSuccess, btnSuccess ? "参数与按键映射均已写入并校验" : btnMessage)
+        } else if buttonsChanged {
+            return (btnSuccess, btnMessage)
         } else {
-            return (true, "已应用（部分字段以设备当前值为准）")
+            return (paramSuccess, paramMessage)
         }
     }
 

@@ -11,8 +11,10 @@ rm -rf "$APP_OUT"
 mkdir -p "$MACOS" "$RES"
 
 swiftc -O -target x86_64-apple-macosx15.0 \
+  "$ROOT/Sources/ButtonCatalog.swift" \
   "$ROOT/Sources/G3Protocol.swift" \
   "$ROOT/Sources/G3ViewModel.swift" \
+  "$ROOT/Sources/MenuBarController.swift" \
   "$ROOT/Sources/WidgetView.swift" \
   "$ROOT/Sources/SettingsView.swift" \
   "$ROOT/Sources/AppMain.swift" \

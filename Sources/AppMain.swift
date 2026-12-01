@@ -1,4 +1,5 @@
 import Cocoa
+import Combine
 import SwiftUI
 
 final class DesktopWidgetWindow: NSWindow {
@@ -11,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let vm = G3ViewModel()
     private var widgetWindow: DesktopWidgetWindow?
     private var settingsWindow: NSWindow?
+    private var menuBarController: MenuBarController?
+    private var cancellables = Set<AnyCancellable>()
 
     private let posXKey = "WidgetPosX"
     private let posYKey = "WidgetPosY"
@@ -18,6 +21,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         setupWidgetWindow()
+
+        menuBarController = MenuBarController(
+            vm: vm,
+            onOpenSettings: { [weak self] in self?.openSettings() },
+            onQuit: { NSApp.terminate(nil) }
+        )
+
+        vm.$showDesktopWidget
+            .receive(on: RunLoop.main)
+            .sink { [weak self] visible in
+                guard let win = self?.widgetWindow else { return }
+                if visible {
+                    win.orderFrontRegardless()
+                } else {
+                    win.orderOut(nil)
+                }
+            }
+            .store(in: &cancellables)
     }
 
     private func setupWidgetWindow() {
@@ -56,7 +77,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let hosting = NSHostingView(rootView: rootView)
         hosting.frame = NSRect(origin: .zero, size: size)
         win.contentView = hosting
-        win.orderFrontRegardless()
+        if vm.showDesktopWidget {
+            win.orderFrontRegardless()
+        } else {
+            win.orderOut(nil)
+        }
 
         NotificationCenter.default.addObserver(
             forName: NSWindow.didMoveNotification,
@@ -80,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 450, height: 520),
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 580),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
