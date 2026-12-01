@@ -145,7 +145,7 @@ final class MenuBarController: NSObject {
 
         popover.behavior = .transient
         popover.animates = true
-        popover.contentSize = NSSize(width: 276, height: 376)
+        popover.contentSize = NSSize(width: 276, height: 398)
         popover.contentViewController = NSHostingController(
             rootView: MenuBarPopoverView(
                 vm: vm,
@@ -346,6 +346,12 @@ struct MenuBarPopoverView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
                 Toggle("菜单栏显示电量文字", isOn: $vm.showMenuBarPercent)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                Toggle("开机自启动", isOn: Binding(
+                    get: { vm.launchAtLogin },
+                    set: { vm.setLaunchAtLogin($0) }
+                ))
                     .toggleStyle(.switch)
                     .controlSize(.small)
             }

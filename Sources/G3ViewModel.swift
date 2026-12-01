@@ -1,6 +1,7 @@
 import Cocoa
 import Combine
 import Foundation
+import ServiceManagement
 
 @MainActor
 final class G3ViewModel: ObservableObject {
@@ -15,9 +16,16 @@ final class G3ViewModel: ObservableObject {
     @Published var showMenuBarPercent: Bool {
         didSet { UserDefaults.standard.set(showMenuBarPercent, forKey: Self.showMenuBarPercentKey) }
     }
+    @Published var launchAtLogin: Bool = false
 
     private static let showDesktopWidgetKey = "ShowDesktopWidget"
     private static let showMenuBarPercentKey = "ShowMenuBarPercent"
+    private static let launchAgentLabel = "io.github.anyin2020.g3companion"
+
+    private static var launchAgentURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
+    }
 
     private let client = G3HIDClient()
     private var pollTimer: Timer?
@@ -28,6 +36,7 @@ final class G3ViewModel: ObservableObject {
         let defaults = UserDefaults.standard
         self.showDesktopWidget = defaults.object(forKey: Self.showDesktopWidgetKey) == nil ? true : defaults.bool(forKey: Self.showDesktopWidgetKey)
         self.showMenuBarPercent = defaults.object(forKey: Self.showMenuBarPercentKey) == nil ? true : defaults.bool(forKey: Self.showMenuBarPercentKey)
+        self.launchAtLogin = Self.isLaunchAtLoginEnabled()
 
         client.onSnapshot = { [weak self] snap in
             Task { @MainActor [weak self] in
@@ -60,6 +69,45 @@ final class G3ViewModel: ObservableObject {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
         client.stop()
+    }
+
+    private static func isLaunchAtLoginEnabled() -> Bool {
+        if SMAppService.mainApp.status == .enabled {
+            return true
+        }
+        return FileManager.default.fileExists(atPath: launchAgentURL.path)
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        if enabled {
+            var smEnabled = false
+            do {
+                try SMAppService.mainApp.register()
+                smEnabled = (SMAppService.mainApp.status == .enabled)
+            } catch {
+                smEnabled = false
+            }
+
+            if smEnabled {
+                try? FileManager.default.removeItem(at: Self.launchAgentURL)
+            } else {
+                let execPath = Bundle.main.executablePath ?? "/Applications/G3 Companion.app/Contents/MacOS/G3Companion"
+                let plist: [String: Any] = [
+                    "Label": Self.launchAgentLabel,
+                    "ProgramArguments": [execPath],
+                    "RunAtLoad": true
+                ]
+                let dir = Self.launchAgentURL.deletingLastPathComponent()
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                if let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
+                    try? data.write(to: Self.launchAgentURL)
+                }
+            }
+        } else {
+            try? SMAppService.mainApp.unregister()
+            try? FileManager.default.removeItem(at: Self.launchAgentURL)
+        }
+        launchAtLogin = Self.isLaunchAtLoginEnabled()
     }
 
     func refresh() {

@@ -21,7 +21,8 @@ swiftc -O -target x86_64-apple-macosx15.0 \
   -o "$MACOS/G3Companion" \
   -framework Cocoa \
   -framework SwiftUI \
-  -framework IOKit
+  -framework IOKit \
+  -framework ServiceManagement
 
 cp "$ROOT/Info.plist" "$CONTENTS/Info.plist"
 cp "$ROOT/AppIcon.icns" "$RES/AppIcon.icns"
