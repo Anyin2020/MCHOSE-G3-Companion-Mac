@@ -110,7 +110,7 @@ enum G3ButtonCatalog {
     static let macOSPreset = G3ButtonPreset(
         id: "macos",
         name: "macOS 预设 (前进侧键 → ⌘W)",
-        shortName: "macOS (⌘W)",
+        shortName: "MacOS",
         buttons: [
             defaultMappings[0],
             defaultMappings[1],
@@ -124,7 +124,7 @@ enum G3ButtonCatalog {
     static let windowsPreset = G3ButtonPreset(
         id: "windows",
         name: "Windows 预设 (前进侧键 → Ctrl+W)",
-        shortName: "Windows (Ctrl+W)",
+        shortName: "Windows",
         buttons: [
             defaultMappings[0],
             defaultMappings[1],

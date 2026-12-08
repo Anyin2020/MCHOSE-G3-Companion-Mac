@@ -320,6 +320,7 @@ struct MenuBarPopoverView: View {
                         } label: {
                             Text(preset.shortName)
                                 .font(.system(size: 11, weight: isActive ? .semibold : .regular))
+                                .lineLimit(1)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 5)
                                 .background(isActive ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
@@ -327,6 +328,7 @@ struct MenuBarPopoverView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .help(preset.name)
                         .disabled(vm.isApplying || !vm.snapshot.configurationValid)
                     }
                 }
