@@ -145,7 +145,7 @@ final class MenuBarController: NSObject {
 
         popover.behavior = .transient
         popover.animates = true
-        popover.contentSize = NSSize(width: 276, height: 398)
+        popover.contentSize = NSSize(width: 276, height: 342)
         popover.contentViewController = NSHostingController(
             rootView: MenuBarPopoverView(
                 vm: vm,
@@ -360,12 +360,12 @@ struct MenuBarPopoverView: View {
             Divider()
 
             // Actions
-            VStack(spacing: 4) {
-                popoverActionRow(title: "立即刷新状态", systemImage: "arrow.clockwise") {
+            HStack(spacing: 6) {
+                popoverActionButton(title: "刷新", systemImage: "arrow.clockwise") {
                     vm.refresh()
                 }
-                popoverActionRow(title: "鼠标与按键设置…", systemImage: "slider.horizontal.3", action: onOpenSettings)
-                popoverActionRow(title: "退出 G3 Companion", systemImage: "power", isDanger: true, action: onQuit)
+                popoverActionButton(title: "设置", systemImage: "slider.horizontal.3", action: onOpenSettings)
+                popoverActionButton(title: "退出", systemImage: "power", isDanger: true, action: onQuit)
             }
         }
         .padding(14)
@@ -388,19 +388,19 @@ struct MenuBarPopoverView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    private func popoverActionRow(title: String, systemImage: String, isDanger: Bool = false, action: @escaping () -> Void) -> some View {
+    private func popoverActionButton(title: String, systemImage: String, isDanger: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 11.5))
-                    .frame(width: 16)
+                    .font(.system(size: 11, weight: .medium))
                 Text(title)
-                    .font(.system(size: 12.5))
-                Spacer()
+                    .font(.system(size: 12, weight: .medium))
             }
             .foregroundStyle(isDanger ? Color.red : Color.primary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .background(isDanger ? Color.red.opacity(0.08) : Color.primary.opacity(0.06))
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
